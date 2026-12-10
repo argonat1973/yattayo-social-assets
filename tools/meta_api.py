@@ -6,6 +6,9 @@ dal proxy dell'ambiente cloud (segreto di rete "Bearer" su graph.facebook.com).
 In alternativa, se è impostata la variabile META_PAGE_TOKEN, viene usata come
 intestazione Authorization.
 
+I Reel di Facebook (fb-reel) caricano il video tramite rupload.facebook.com: anche
+quell'host deve avere un segreto di rete con intestazione "Authorization: OAuth <token Pagina>".
+
 Solo libreria standard. Ogni comando stampa JSON su stdout.
 
 Esempi:
@@ -14,6 +17,9 @@ Esempi:
   python3 tools/meta_api.py comments --days 3
   python3 tools/meta_api.py ig-image --image-url URL --caption-file cap.txt
   python3 tools/meta_api.py ig-carousel --image-url URL1 --image-url URL2 --caption-file cap.txt
+  python3 tools/meta_api.py ig-reel --video-url URL.mp4 --thumb-offset 1800 --caption-file cap.txt
+  python3 tools/meta_api.py fb-reel --video-url URL.mp4 --caption-file cap.txt
+  python3 tools/meta_api.py fb-video --video-url URL.mp4 --caption-file cap.txt   (ripiego: video normale)
   python3 tools/meta_api.py fb-photo --image-url URL --caption-file cap.txt
   python3 tools/meta_api.py fb-post --message-file msg.txt --link https://yattayo.ai/...
   python3 tools/meta_api.py ig-reply --comment-id ID --message "Grazie!"
@@ -28,7 +34,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-API = "https://graph.facebook.com/v24.0"
+API_VERSION = "v24.0"
+API = f"https://graph.facebook.com/{API_VERSION}"
+RUPLOAD = f"https://rupload.facebook.com/video-upload/{API_VERSION}"
 PAGE_ID = "1181203425078104"
 IG_ID = "17841416249661917"
 
@@ -70,6 +78,24 @@ def call(method, path, params=None, retries=2):
                 time.sleep(3 * (attempt + 1))
                 continue
             raise GraphError(f"Rete: {e.reason}")
+
+
+def raw_post(url, headers):
+    """POST senza corpo verso un URL assoluto (usato per rupload.facebook.com)."""
+    req = urllib.request.Request(url, data=b"", method="POST")
+    for k, v in headers.items():
+        req.add_header(k, v)
+    tok = os.environ.get("META_PAGE_TOKEN")
+    if tok:
+        req.add_header("Authorization", f"OAuth {tok}")
+    try:
+        with urllib.request.urlopen(req, timeout=300) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        body = e.read().decode(errors="replace")
+        raise GraphError(f"HTTP {e.code} su {urllib.parse.urlparse(url).netloc}: {body[:300]}")
+    except urllib.error.URLError as e:
+        raise GraphError(f"Rete ({urllib.parse.urlparse(url).netloc}): {e.reason}")
 
 
 def get_all(path, params, limit_pages=10):
@@ -231,6 +257,78 @@ def cmd_ig_carousel(a):
     return _ig_publish(c["id"], a.dry_run)
 
 
+def cmd_ig_reel(a):
+    """Reel Instagram da un URL pubblico .mp4 (9:16). Non pubblica su Facebook."""
+    cap = read_text(a.caption, a.caption_file)
+    params = {"media_type": "REELS", "video_url": a.video_url, "caption": cap,
+              "share_to_feed": "true" if a.share_to_feed else "false"}
+    if a.thumb_offset is not None:
+        params["thumb_offset"] = str(a.thumb_offset)
+    c = call("POST", f"{IG_ID}/media", params)
+    _wait_container(c["id"], timeout=a.timeout)
+    if a.dry_run:
+        return {"dry_run": True, "container_id": c["id"]}
+    r = call("POST", f"{IG_ID}/media_publish", {"creation_id": c["id"]})
+    mid = r["id"]
+    info = call("GET", mid, {"fields": "id,permalink,timestamp,media_type,media_product_type"})
+    return {"media_id": mid, "permalink": info.get("permalink"), "timestamp": info.get("timestamp"),
+            "media_product_type": info.get("media_product_type")}
+
+
+def _fb_video_wait(video_id, timeout):
+    """Attende che il video della Pagina sia elaborato e pubblicato."""
+    t0, st = time.time(), {}
+    while time.time() - t0 < timeout:
+        st = call("GET", video_id, {"fields": "status,permalink_url,post_id"})
+        s = st.get("status", {})
+        vs = s.get("video_status")
+        pub = s.get("publishing_phase", {}).get("status")
+        if vs == "error" or s.get("processing_phase", {}).get("status") == "error":
+            raise GraphError(f"Video {video_id} in errore: {json.dumps(s)[:300]}")
+        if vs == "ready" and pub in (None, "complete"):
+            return st
+        time.sleep(6)
+    return dict(st, warning=f"elaborazione non conclusa dopo {timeout}s: controlla la Pagina prima di riprovare")
+
+
+def cmd_fb_reel(a):
+    """Reel della Pagina Facebook da un URL pubblico .mp4 (9:16, 3-90 s)."""
+    cap = read_text(a.caption, a.caption_file)
+    start = call("POST", f"{PAGE_ID}/video_reels", {"upload_phase": "start"})
+    vid = start["video_id"]
+    up = raw_post(f"{RUPLOAD}/{vid}", {"file_url": a.video_url})
+    if not up.get("success", True):
+        raise GraphError(f"Upload del video non riuscito: {up}")
+    if a.dry_run:
+        return {"dry_run": True, "video_id": vid, "upload": up}
+    fin = call("POST", f"{PAGE_ID}/video_reels", {"upload_phase": "finish", "video_id": vid,
+                                                   "video_state": "PUBLISHED", "description": cap})
+    if not fin.get("success", False):
+        raise GraphError(f"Fase finale non riuscita: {fin}")
+    st = _fb_video_wait(vid, a.timeout)
+    out = {"video_id": vid, "post_id": st.get("post_id"), "permalink": st.get("permalink_url")}
+    if st.get("warning"):
+        out["warning"] = st["warning"]
+    if out["permalink"] and out["permalink"].startswith("/"):
+        out["permalink"] = "https://www.facebook.com" + out["permalink"]
+    return out
+
+
+def cmd_fb_video(a):
+    """Ripiego: video normale della Pagina (file_url su graph.facebook.com), se fb-reel non è disponibile."""
+    cap = read_text(a.caption, a.caption_file)
+    if a.dry_run:
+        return {"dry_run": True}
+    r = call("POST", f"{PAGE_ID}/videos", {"file_url": a.video_url, "description": cap})
+    st = _fb_video_wait(r["id"], a.timeout)
+    out = {"video_id": r["id"], "post_id": st.get("post_id"), "permalink": st.get("permalink_url")}
+    if out["permalink"] and out["permalink"].startswith("/"):
+        out["permalink"] = "https://www.facebook.com" + out["permalink"]
+    if st.get("warning"):
+        out["warning"] = st["warning"]
+    return out
+
+
 def cmd_fb_photo(a):
     cap = read_text(a.caption, a.caption_file)
     if a.dry_run:
@@ -274,6 +372,15 @@ def main():
         p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=fn)
     p = sub.add_parser("ig-carousel"); p.add_argument("--image-url", action="append", required=True); text_args(p, "caption")
     p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_ig_carousel)
+    p = sub.add_parser("ig-reel"); p.add_argument("--video-url", required=True); text_args(p, "caption")
+    p.add_argument("--thumb-offset", type=int, help="ms del fotogramma di copertina")
+    p.add_argument("--no-share-to-feed", dest="share_to_feed", action="store_false")
+    p.add_argument("--timeout", type=int, default=600, help="attesa max elaborazione video (s)")
+    p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=cmd_ig_reel)
+    for name, fn in [("fb-reel", cmd_fb_reel), ("fb-video", cmd_fb_video)]:
+        p = sub.add_parser(name); p.add_argument("--video-url", required=True); text_args(p, "caption")
+        p.add_argument("--timeout", type=int, default=600, help="attesa max elaborazione video (s)")
+        p.add_argument("--dry-run", action="store_true"); p.set_defaults(fn=fn)
     p = sub.add_parser("fb-post"); text_args(p, "message"); p.add_argument("--link"); p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=cmd_fb_post)
     p = sub.add_parser("ig-reply"); p.add_argument("--comment-id", required=True); text_args(p, "message")
