@@ -16,6 +16,11 @@ Opzioni per variare la grafica:
   --steps "Titolo passo: descrizione|Titolo passo: descrizione|..."
   --attribution "testo"   firma sotto la citazione (layout quote)
   --bigword "PAROLA"      parola gigante (layout bigword)
+  --art phone|chart|browser|calendar|chat|sparkles|none
+      illustrazione inclinata con ombra (in basso a destra; nel layout split sul pannello).
+      phone = post pronto sul telefono, chart = analisi dei risultati, browser = strategia dal sito,
+      calendar = pianificazione, chat = l'AI propone e tu approvi, sparkles = scintille AI.
+      Nel layout steps viene ignorata.
 
 Nel titolo puoi evidenziare parole chiave racchiudendole tra asterischi:
   --title "L'AI fa i *conti*, tu metti il *tocco umano*"
@@ -28,6 +33,7 @@ Logo: brand/yattayo-mark.png (cercato accanto a questo script).
 import argparse
 import os
 import re
+import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -42,13 +48,13 @@ W, H = 1080, 1350
 M = 90  # margine
 
 THEMES = {
-    "violet": dict(bg=VIOLET, bg2=VIOLET_DK, title=WHITE, text=(232, 225, 255), accent=ORANGE, hi=ORANGE,
+    "violet": dict(bg=VIOLET, bg_end=(88, 44, 196), bg2=VIOLET_DK, title=WHITE, text=(232, 225, 255), accent=ORANGE, hi=ORANGE,
                    cta_bg=ORANGE, cta_fg=WHITE, logo=WHITE, dot=ORANGE, panel=WHITE, panel_text=INK),
-    "light":  dict(bg=LIGHT_BG, bg2=(233, 226, 255), title=INK, text=(70, 60, 110), accent=VIOLET, hi=ORANGE,
+    "light":  dict(bg=LIGHT_BG, bg_end=(232, 224, 255), bg2=(233, 226, 255), title=INK, text=(70, 60, 110), accent=VIOLET, hi=ORANGE,
                    cta_bg=VIOLET, cta_fg=WHITE, logo=VIOLET, dot=ORANGE, panel=WHITE, panel_text=INK),
-    "orange": dict(bg=ORANGE, bg2=(232, 84, 30), title=WHITE, text=(255, 236, 228), accent=VIOLET, hi=INK,
+    "orange": dict(bg=ORANGE, bg_end=(246, 88, 46), bg2=(232, 84, 30), title=WHITE, text=(255, 236, 228), accent=VIOLET, hi=INK,
                    cta_bg=VIOLET, cta_fg=WHITE, logo=WHITE, dot=VIOLET, panel=WHITE, panel_text=INK),
-    "dark":   dict(bg=INK, bg2=(44, 32, 88), title=WHITE, text=(205, 196, 240), accent=ORANGE, hi=ORANGE,
+    "dark":   dict(bg=(34, 24, 70), bg_end=INK, bg2=(44, 32, 88), title=WHITE, text=(205, 196, 240), accent=ORANGE, hi=ORANGE,
                    cta_bg=ORANGE, cta_fg=WHITE, logo=WHITE, dot=VIOLET, panel=LIGHT_BG, panel_text=INK),
 }
 
@@ -56,6 +62,10 @@ DEFAULT_DECO = {"classic": "circles", "split": "dots", "steps": "lines", "quote"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MARK_PATH = os.path.join(HERE, "brand", "yattayo-mark.png")
+sys.path.insert(0, HERE)
+import card_art  # noqa: E402
+
+ART_TOP = H - 600  # con un'illustrazione in basso a destra il testo deve finire sopra questa quota
 
 
 # ---------------------------------------------------------------- font e testo
@@ -237,6 +247,7 @@ def cta_button(d, dm, th, text, x, y, bg=None, fg=None):
 
 def layout_classic(img, d, th, a, sora, dm):
     deco(img, d, th, a.deco)
+    add_art(img, a)
     d.rounded_rectangle([M, 250, M + 120, 262], radius=6, fill=th["accent"])
     logo(img, d, th, sora, M, 110, a.theme)
     y = 300
@@ -249,6 +260,8 @@ def layout_classic(img, d, th, a, sora, dm):
     sub_lines = wrap_plain(d, a.subtitle, sub_f, W - 2 * M) if a.subtitle else []
     sub_h = len(sub_lines) * 56 + (40 if sub_lines else 0)
     avail = H - y - 120 - cta_h - sub_h - 60
+    if a.art != "none":
+        avail = ART_TOP - y - sub_h - 20
     tf, tl, tlh = fit_rich(d, a.title, sora, W - 2 * M, avail)
     y = draw_rich(d, M, y, tl, tf, tlh, th["title"], th["hi"] if a.theme != "light" else ORANGE)
     y += 40
@@ -257,6 +270,11 @@ def layout_classic(img, d, th, a, sora, dm):
         y += 56
     if a.cta:
         cta_button(d, dm, th, a.cta, M, H - 120 - 96)
+
+
+def add_art(img, a, cx=W - 195, cy=H - 330, width=360, angle=-7):
+    if a.art and a.art != "none":
+        card_art.place(img, card_art.ARTS[a.art](), cx, cy, width, angle)
 
 
 def layout_split(img, d, th, a, sora, dm):
@@ -279,10 +297,12 @@ def layout_split(img, d, th, a, sora, dm):
     # pannello inferiore
     d.rectangle([0, split_y, W, H], fill=th["panel"] if a.theme != "light" else WHITE)
     d.rectangle([0, split_y, W, split_y + 14], fill=th["accent"] if a.theme != "violet" else ORANGE)
+    add_art(img, a, cx=W - 200, cy=split_y + 250, width=330, angle=6)
     py = split_y + 70
     if a.subtitle:
         sf = font(dm, 42, 500)
-        for l in wrap_plain(d, a.subtitle, sf, W - 2 * M):
+        sub_w = W - 2 * M - (330 if a.art != "none" else 0)
+        for l in wrap_plain(d, a.subtitle, sf, sub_w):
             d.text((M, py), l, font=sf, fill=th["panel_text"])
             py += 58
     if a.cta:
@@ -290,6 +310,7 @@ def layout_split(img, d, th, a, sora, dm):
 
 
 def layout_steps(img, d, th, a, sora, dm):
+    a.art = "none"
     deco(img, d, th, a.deco)
     logo(img, d, th, sora, M, 100, a.theme)
     steps = [s.strip() for s in (a.steps or "").split("|") if s.strip()]
@@ -330,14 +351,18 @@ def layout_steps(img, d, th, a, sora, dm):
 
 
 def layout_quote(img, d, th, a, sora, dm):
-    deco(img, d, th, a.deco)
+    deco(img, d, th, a.deco if a.art == "none" else "none")
+    add_art(img, a, cx=W - 175, cy=H - 215, width=300, angle=-7)
     logo(img, d, th, sora, M, 100, a.theme)
     qf = font(sora, 300, 800)
     d.text((M - 10, 150), "“", font=qf, fill=th["accent"] if a.theme != "orange" else VIOLET)
     y = 420
     cta_h = 140 if a.cta else 0
     att_h = 90 if a.attribution else 0
-    tf, tl, tlh = fit_rich(d, a.title, sora, W - 2 * M, H - y - cta_h - att_h - 140, start=84, min_size=46, weight=600, lh_ratio=1.2)
+    avail = H - y - cta_h - att_h - 140
+    if a.art != "none":
+        avail = H - 400 - y - att_h
+    tf, tl, tlh = fit_rich(d, a.title, sora, W - 2 * M, avail, start=84, min_size=46, weight=600, lh_ratio=1.2)
     y = draw_rich(d, M, y, tl, tf, tlh, th["title"], th["hi"] if a.theme != "light" else ORANGE)
     if a.attribution:
         y += 30
@@ -350,6 +375,7 @@ def layout_quote(img, d, th, a, sora, dm):
 
 def layout_bigword(img, d, th, a, sora, dm):
     deco(img, d, th, a.deco)
+    add_art(img, a)
     logo(img, d, th, sora, M, 100, a.theme)
     word = (a.bigword or plain(a.title).split()[0]).upper()
     size = 260
@@ -371,7 +397,10 @@ def layout_bigword(img, d, th, a, sora, dm):
     sub_f = font(dm, 40, 450)
     sub_lines = wrap_plain(d, a.subtitle, sub_f, W - 2 * M) if a.subtitle else []
     sub_h = len(sub_lines) * 56 + (30 if sub_lines else 0)
-    tf, tl, tlh = fit_rich(d, a.title, sora, W - 2 * M, H - y - cta_h - sub_h - 120, start=80, min_size=44)
+    avail = H - y - cta_h - sub_h - 120
+    if a.art != "none":
+        avail = ART_TOP - y - sub_h - 10
+    tf, tl, tlh = fit_rich(d, a.title, sora, W - 2 * M, avail, start=80, min_size=44)
     y = draw_rich(d, M, y, tl, tf, tlh, th["title"], th["hi"] if a.theme != "light" else ORANGE)
     y += 30
     for l in sub_lines:
@@ -379,6 +408,19 @@ def layout_bigword(img, d, th, a, sora, dm):
         y += 56
     if a.cta:
         cta_button(d, dm, th, a.cta, M, H - 100 - 96)
+
+
+def gradient(c1, c2):
+    """Sfondo con leggera sfumatura diagonale."""
+    if c1 == c2:
+        return Image.new("RGB", (W, H), c1)
+    small = Image.new("RGB", (64, 80))
+    px = small.load()
+    for yy in range(80):
+        for xx in range(64):
+            t = (xx / 63 * 0.35 + yy / 79 * 0.65)
+            px[xx, yy] = tuple(int(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
+    return small.resize((W, H), Image.BICUBIC)
 
 
 LAYOUTS = {"classic": layout_classic, "split": layout_split, "steps": layout_steps,
@@ -390,7 +432,8 @@ def render(a):
     a.deco = a.deco or DEFAULT_DECO[a.layout]
     sora = os.path.join(a.fonts, "Sora.ttf")
     dm = os.path.join(a.fonts, "DMSans.ttf")
-    img = Image.new("RGB", (W, H), th["bg"])
+    a.art = a.art or "none"
+    img = gradient(th["bg"], th.get("bg_end", th["bg"]))
     d = ImageDraw.Draw(img)
     LAYOUTS[a.layout](img, d, th, a, sora, dm)
     img.save(a.out, "JPEG", quality=90, optimize=True, progressive=True)
@@ -410,4 +453,5 @@ if __name__ == "__main__":
     p.add_argument("--steps", default="")
     p.add_argument("--attribution", default="")
     p.add_argument("--bigword", default="")
+    p.add_argument("--art", default="none", choices=list(card_art.ARTS) + ["none"])
     render(p.parse_args())
